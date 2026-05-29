@@ -208,18 +208,116 @@ async def persist_generated_video_to_shot(
     if not url:
         raise RuntimeError("Video generation result has no download url")
 
-    url_headers: dict[str, str] | None = None
-    if provider == "openai":
-        url_headers = {"Authorization": f"Bearer {api_key}"}
+    import os
+    import tempfile
+    import subprocess
+    import logging
+    import httpx
+    from app.models.studio import ShotDialogLine
+    from app.core.contracts.audio_generation import AudioGenerationInput
+    from app.core.integrations.openai.audio import OpenAIAudioApiAdapter
 
-    file_obj = await create_file_from_url_or_b64(
-        session,
-        url=url,
-        name=f"shot-{shot_id}-video",
-        prefix=f"generated-videos/shots/{shot_id}",
-        url_request_headers=url_headers,
-        httpx_timeout=600.0,
+    logger = logging.getLogger(__name__)
+
+    # Fetch dialogue lines
+    dialog_stmt = (
+        select(ShotDialogLine)
+        .where(ShotDialogLine.shot_detail_id == shot_id)
+        .order_by(ShotDialogLine.index.asc())
     )
+    dialog_lines = (await session.execute(dialog_stmt)).scalars().all()
+    dialogue_text = " ".join([d.text.strip() for d in dialog_lines if d.text and d.text.strip()])
+
+    file_obj = None
+    if dialogue_text:
+        try:
+            # Download raw video
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                headers = {"Authorization": f"Bearer {api_key}"} if provider == "openai" else None
+                resp = await client.get(url, headers=headers)
+                resp.raise_for_status()
+                video_bytes = resp.content
+
+            # 从对白角色获取 voice_id（优先使用 Character.voice_id）
+            voice_id = "alloy"
+            for d in dialog_lines:
+                if d.speaker_character_id:
+                    from app.models.studio_assets import Character as CharacterModel
+                    speaker_char = await session.get(CharacterModel, d.speaker_character_id)
+                    if speaker_char and speaker_char.voice_id:
+                        voice_id = speaker_char.voice_id
+                        break
+
+            # Synthesize audio bytes
+            tts_adapter = OpenAIAudioApiAdapter()
+            audio_input = AudioGenerationInput(
+                text=dialogue_text,
+                model="tts-1",
+                voice=voice_id,
+                response_format="wav"
+            )
+            provider_cfg = ProviderConfig(
+                provider=provider,  # type: ignore[arg-type]
+                api_key=api_key,
+                base_url=None
+            )
+            audio_bytes = await tts_adapter.synthesize(
+                cfg=provider_cfg,
+                inp=audio_input,
+                timeout_s=30.0
+            )
+
+            # Mux using FFmpeg
+            with tempfile.TemporaryDirectory() as tmpdir:
+                in_video = os.path.join(tmpdir, "in_video.mp4")
+                in_audio = os.path.join(tmpdir, "in_audio.wav")
+                out_video = os.path.join(tmpdir, "out_video.mp4")
+
+                with open(in_video, "wb") as f:
+                    f.write(video_bytes)
+                with open(in_audio, "wb") as f:
+                    f.write(audio_bytes)
+
+                # FFmpeg command: mux video and audio
+                cmd = [
+                    "ffmpeg", "-y",
+                    "-i", in_video,
+                    "-i", in_audio,
+                    "-c:v", "copy",
+                    "-c:a", "aac",
+                    "-map", "0:v:0",
+                    "-map", "1:a:0",
+                    out_video
+                ]
+                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                if res.returncode == 0 and os.path.exists(out_video):
+                    with open(out_video, "rb") as f:
+                        muxed_bytes = f.read()
+                    b64_str = base64.b64encode(muxed_bytes).decode("ascii")
+                    b64_data_url = f"data:video/mp4;base64,{b64_str}"
+                    file_obj = await create_file_from_url_or_b64(
+                        session,
+                        b64_data=b64_data_url,
+                        name=f"shot-{shot_id}-video",
+                        prefix=f"generated-videos/shots/{shot_id}",
+                        usage=None
+                    )
+        except Exception as e:
+            logger.warning("Dialogue TTS/Muxing failed, falling back to raw video: %s", str(e))
+
+    if file_obj is None:
+        url_headers: dict[str, str] | None = None
+        if provider == "openai":
+            url_headers = {"Authorization": f"Bearer {api_key}"}
+
+        file_obj = await create_file_from_url_or_b64(
+            session,
+            url=url,
+            name=f"shot-{shot_id}-video",
+            prefix=f"generated-videos/shots/{shot_id}",
+            url_request_headers=url_headers,
+            httpx_timeout=600.0,
+        )
 
     link_stmt = (
         select(GenerationTaskLink)

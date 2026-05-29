@@ -3,7 +3,7 @@
 职责：
 - 通过 task_kind 解析到具体 WorkerTaskExecutor；
 - 将任务编排层与 worker 执行层解耦；
-- 为后续图片 / 视频 / 文本任务统一执行入口预留注册点。
+- 为后续图片 / 视频 / 文本 / 音频 / 导演管线任务统一执行入口预留注册点。
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from app.services.script_processing_worker import (
     ScriptSimplificationTaskExecutor,
 )
 from app.services.studio.image_task_runner import run_image_generation_task
+from app.services.studio.audio_task_runner import run_audio_generation_task
+from app.services.director.director_pipeline import DirectorPipelineExecutor
 from app.services.worker.task_executor import AbstractAsyncDelegatingExecutor, AbstractWorkerTaskExecutor
 
 
@@ -73,4 +75,18 @@ task_executor_registry.register(
         runner=run_shot_frame_prompt_task,
         timeout_seconds=600.0,
     ),
+)
+# --- Phase 2: TTS 音频生成任务 ---
+task_executor_registry.register(
+    "audio_generation",
+    AbstractAsyncDelegatingExecutor(
+        task_kind="audio_generation",
+        runner=run_audio_generation_task,
+        timeout_seconds=300.0,
+    ),
+)
+# --- Phase 2: 导演管线编排任务 ---
+task_executor_registry.register(
+    "director_pipeline",
+    DirectorPipelineExecutor(),
 )

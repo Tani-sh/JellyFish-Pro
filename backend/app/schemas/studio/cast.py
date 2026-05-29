@@ -68,6 +68,7 @@ class CharacterBase(BaseModel):
     visual_style: ProjectVisualStyle = Field(ProjectVisualStyle.live_action, description="画面表现形式（现实/动漫等）")
     actor_id: str | None = Field(None, description="演员 ID（可空；用于仅导入角色文案但不关联演员时）")
     costume_id: str | None = Field(None, description="服装 ID（可空）")
+    voice_id: str | None = Field(None, description="TTS 语音标识（如 alloy/echo/shimmer），角色配音声线")
 
 
 class CharacterCreate(CharacterBase):
@@ -100,6 +101,7 @@ class CharacterUpdate(BaseModel):
     visual_style: ProjectVisualStyle | None = None
     actor_id: str | None = None
     costume_id: str | None = None
+    voice_id: str | None = None
 
 
 class CharacterRead(CharacterBase):

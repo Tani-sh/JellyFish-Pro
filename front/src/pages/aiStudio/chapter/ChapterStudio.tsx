@@ -49,6 +49,7 @@ import {
   TagOutlined,
   ToolOutlined,
   VideoCameraOutlined,
+  RocketOutlined,
   ThunderboltOutlined,
   UndoOutlined,
   UploadOutlined,
@@ -518,6 +519,7 @@ const ChapterStudio: React.FC = () => {
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [prefs, setPrefs] = useLocalStoragePrefs()
   const [generating, setGenerating] = useState(false)
+  const [directorPipelineRunning, setDirectorPipelineRunning] = useState(false)
   const [batchSkipExtractionUpdating, setBatchSkipExtractionUpdating] = useState(false)
   const [batchVideoReadinessOpen, setBatchVideoReadinessOpen] = useState(false)
   const [batchVideoReadinessLoading, setBatchVideoReadinessLoading] = useState(false)
@@ -2085,6 +2087,80 @@ const ChapterStudio: React.FC = () => {
     return subtitleLines.findIndex((l) => t >= l.start && t < l.end)
   }, [selectedShot, subtitleLines, videoTime])
 
+  /**
+   * 导演管线一键生成：Script → Video 全自动化。
+   * 调用 POST /api/v1/film/tasks/director-pipeline 创建任务，
+   * 然后通过 FilmService 轮询任务状态直到完成。
+   */
+  const handleDirectorPipeline = useCallback(async () => {
+    if (!chapterId || !projectId) {
+      message.warning('缺少章节或项目信息')
+      return
+    }
+    Modal.confirm({
+      title: '启动导演管线',
+      content: '将自动执行脚本切分 → 元素提取 → 对白确认 → 视频生成全流程。确认启动？',
+      okText: '启动',
+      cancelText: '取消',
+      onOk: async () => {
+        setDirectorPipelineRunning(true)
+        try {
+          // 使用 OpenAPI generated client 的 request 工具直接调用新端点
+          const { request: __request } = await import('../../../services/generated/core/request')
+          const { OpenAPI } = await import('../../../services/generated/core/OpenAPI')
+          const res: any = await __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/v1/film/tasks/director-pipeline',
+            body: {
+              chapter_id: chapterId,
+              project_id: projectId,
+              auto_accept_dialogue: true,
+              skip_division: false,
+              skip_extraction: false,
+            },
+            mediaType: 'application/json',
+          })
+          const taskId = res?.data?.task_id
+          if (!taskId) {
+            message.error('导演管线启动失败：未返回任务 ID')
+            setDirectorPipelineRunning(false)
+            return
+          }
+          message.success(`导演管线已启动 (任务 ${taskId.slice(0, 8)}…)`)
+
+          // 轮询任务状态
+          const pollInterval = setInterval(async () => {
+            try {
+              const statusRes = await FilmService.getTaskStatusApiV1FilmTasksTaskIdStatusGet({ taskId })
+              const status = statusRes?.data?.status
+              const progress = statusRes?.data?.progress ?? 0
+              if (status === 'succeeded') {
+                clearInterval(pollInterval)
+                setDirectorPipelineRunning(false)
+                message.success(`导演管线执行完成！所有视频已生成。(进度 ${progress}%)`)
+                void loadShots()
+              } else if (status === 'failed') {
+                clearInterval(pollInterval)
+                setDirectorPipelineRunning(false)
+                message.error('导演管线执行失败，请检查任务中心。')
+              } else if (status === 'cancelled') {
+                clearInterval(pollInterval)
+                setDirectorPipelineRunning(false)
+                message.warning('导演管线已取消。')
+              }
+              // running/pending: continue polling
+            } catch {
+              // polling failure is not fatal
+            }
+          }, 5000)
+        } catch (err: any) {
+          message.error(`导演管线启动失败: ${err?.message ?? '未知错误'}`)
+          setDirectorPipelineRunning(false)
+        }
+      },
+    })
+  }, [chapterId, projectId])
+
   return (
     <div className={['cs-studio w-full h-full min-h-0 flex flex-col', isResizing ? 'cs-resizing' : ''].join(' ')} ref={containerRef}>
       {/* 顶部工具栏（常驻） */}
@@ -2123,6 +2199,24 @@ const ChapterStudio: React.FC = () => {
         <div className="flex-1 min-w-0" />
 
         <div className="flex items-center gap-2 shrink-0">
+          <Tooltip title="导演管线：脚本→视频一键生成">
+            <Button
+              type="primary"
+              size="small"
+              icon={<RocketOutlined />}
+              loading={directorPipelineRunning}
+              onClick={() => void handleDirectorPipeline()}
+              style={{
+                background: directorPipelineRunning
+                  ? undefined
+                  : 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+                border: 'none',
+                fontWeight: 500,
+              }}
+            >
+              {directorPipelineRunning ? '管线执行中…' : '一键生成'}
+            </Button>
+          </Tooltip>
           <Dropdown menu={{ items: toolbarSettingsItems }} trigger={['click']}>
             <Tooltip title="工作台设置">
               <Button size="small" icon={<SettingOutlined />} />

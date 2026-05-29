@@ -240,6 +240,12 @@ class Character(Base, TimestampMixin):
         index=True,
         comment="服装 ID（可空）；应用层需保证与角色同项目或全局",
     )
+    voice_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        default=None,
+        comment="TTS 语音标识（如 alloy/echo/shimmer），用于角色在所有镜头中保持一致的配音声线",
+    )
 
     project: Mapped["Project"] = relationship(back_populates="characters")
     actor: Mapped["Actor"] = relationship(back_populates="characters")
